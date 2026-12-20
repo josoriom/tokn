@@ -1,0 +1,24 @@
+[package]
+name = "tokn"
+version = "0.1.0"
+edition = "2024"
+description = "Binary file format for AI training data: token rows in independent compressed blocks"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+cosmoz = { git = "https://github.com/josoriom/cosmoz", rev = "6d3ce46f7cc73fa1d180bf9952490de4255f7c42", default-features = false, features = ["std", "compression"] }
+crc32fast = "1"
+memmap2 = "0.9"
+rayon = "1"
+pyo3 = { version = "0.30", optional = true }
+numpy = { version = "0.30", optional = true }
+
+[[example]]
+name = "write_test_file"
+path = "tests/python/write_test_file.rs"
