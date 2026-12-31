@@ -25,6 +25,8 @@ pub struct TrainingReader {
     next_position: usize,
     epoch: u64,
     epoch_is_started: bool,
+    pending_error: Option<Error>,
+    last_batch_size: (usize, usize),
 }
 
 impl fmt::Debug for TrainingReader {
@@ -71,6 +73,8 @@ pub fn read_training(
         next_position: 0,
         epoch: 0,
         epoch_is_started: false,
+        pending_error: None,
+        last_batch_size: (0, 0),
     })
 }
 
@@ -114,8 +118,14 @@ impl TrainingReader {
         check_batch_row_count(row_count)?;
         batch.clear();
         while batch.row_count() < row_count {
-            let Some(row_slot) = self.take_next_row_slot()? else {
-                break;
+            let row_slot = match self.take_next_row_slot() {
+                Ok(Some(row_slot)) => row_slot,
+                Ok(None) => break,
+                Err(error) if batch.is_empty() => return Err(error),
+                Err(error) => {
+                    self.pending_error = Some(error);
+                    break;
+                }
             };
             if let Some(row) = self.window.get_row(row_slot) {
                 batch.add_row(row.input, row.output);
@@ -126,8 +136,10 @@ impl TrainingReader {
     }
 
     pub fn next_batch(&mut self, row_count: usize) -> Result<Option<Batch>> {
-        let mut batch = Batch::new();
+        let (token_count, bound_count) = self.last_batch_size;
+        let mut batch = Batch::with_capacity(token_count, bound_count);
         self.fill_batch(&mut batch, row_count)?;
+        self.last_batch_size = (batch.token_count(), batch.bounds().len());
         Ok((!batch.is_empty()).then_some(batch))
     }
 
@@ -149,11 +161,16 @@ impl TrainingReader {
         }
         self.block_order = block_order.into();
         self.next_position = 0;
+        self.epoch_is_started = false;
+        self.read_ahead.start_epoch(Arc::clone(&self.block_order))?;
         self.epoch_is_started = true;
-        self.read_ahead.start_epoch(Arc::clone(&self.block_order))
+        Ok(())
     }
 
     fn take_next_row_slot(&mut self) -> Result<Option<RowSlot>> {
+        if let Some(error) = self.pending_error.take() {
+            return Err(error);
+        }
         if !self.epoch_is_started {
             self.start_epoch()?;
         }

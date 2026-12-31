@@ -4,6 +4,8 @@ mod options;
 mod random_numbers;
 mod read_ahead;
 mod reader;
+#[cfg(test)]
+mod tests;
 mod window;
 
 pub use batch::Batch;

@@ -17,6 +17,9 @@ Every action is one function: the main input first, the options last.
 | Read for training | `read_training(path, ReadTrainingOptions)` | `tokn.read_training(path)` |
 | Repair a cut file | `repair_tokn(path, RepairToknOptions)` | |
 
+Readers share a file; a writer, appender or repair needs it alone, so opening a file that is in use returns `Error::FileInUse`.
+A file system without locks, such as some network drives, cannot do this check: files there open without it.
+
 The public API is frozen: new features only add functions or option fields.
 Always build options with `..Default::default()`, so a new field never breaks your code:
 
@@ -92,7 +95,7 @@ println!("{} {}", reader.row_count(), tokenizer.decode(&row.input)?);
 
 | Option | Default | Meaning |
 |---|---|---|
-| `cached_block_count` | 8 | decompressed blocks kept in memory for `read_row` |
+| `cached_block_count` | 8 | decompressed blocks kept in memory for `read_row`, and the same count for `read_metadata` |
 
 Opening a file decompresses nothing. A block is decompressed when a row in it is asked for.
 
@@ -158,7 +161,7 @@ A `Batch` gives `row_count()`, `token_count()`, `is_empty()`, `tokens()`, `bound
 repair_tokn("data.tokn", RepairToknOptions::default())?;
 ```
 
-Rebuilds the directory of a file that was cut while it was written. `RepairToknOptions` has no fields yet.
+Rebuilds the directory of a file that was cut while it was written. A complete file is left unchanged. `RepairToknOptions` has no fields yet.
 
 ## Python
 
@@ -229,4 +232,4 @@ for epoch in range(3):
 | `tokenizer.decode(token_ids)` | the text |
 
 Errors from Rust come as Python exceptions with the same message: `FileNotFoundError`,
-`OSError`, `IndexError` for a row or block that does not exist, and `ValueError` for the rest.
+`OSError` (also when the file is in use), `IndexError` for a row or block that does not exist, and `ValueError` for the rest.

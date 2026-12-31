@@ -1,7 +1,8 @@
+use std::alloc::{Layout, alloc_zeroed};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 
 use cosmoz::{Decoder, DecompressOptions, Encoder};
 
@@ -15,6 +16,7 @@ pub(crate) const TOKEN_WIDTH: u8 = 2;
 const CODEC_RAW: u8 = 0;
 const CODEC_ZSTD: u8 = 1;
 const CHECKSUM_OFFSET: usize = FRAME_HEADER_SIZE - 4;
+const MAX_ZSTD_EXPANSION: u64 = 32_768;
 
 thread_local! {
     static DECODER: RefCell<Decoder> = RefCell::new(Decoder::new(&DecompressOptions::default()));
@@ -38,6 +40,18 @@ impl FrameKind {
             _ => Err(Error::damaged("unknown frame kind")),
         }
     }
+
+    fn element_width(self) -> u8 {
+        if self == FrameKind::Rows {
+            TOKEN_WIDTH
+        } else {
+            0
+        }
+    }
+
+    fn can_be_compressed(self) -> bool {
+        matches!(self, FrameKind::Rows | FrameKind::Metadata)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,11 +70,7 @@ impl FrameHeader {
     pub(crate) fn new(kind: FrameKind, first_row: u64, row_count: u32) -> Self {
         Self {
             kind,
-            element_width: if kind == FrameKind::Rows {
-                TOKEN_WIDTH
-            } else {
-                0
-            },
+            element_width: kind.element_width(),
             codec: CODEC_RAW,
             stored_size: 0,
             raw_size: 0,
@@ -104,6 +114,25 @@ impl FrameHeader {
             payload_checksum: get_u32(bytes, 40),
         })
     }
+
+    pub(crate) fn check_supported(&self) -> Result<()> {
+        if self.element_width != self.kind.element_width() {
+            return Err(Error::UnsupportedElementWidth(self.element_width));
+        }
+        match self.codec {
+            CODEC_RAW if self.stored_size != self.raw_size => {
+                Err(Error::damaged("raw payload size does not match its frame"))
+            }
+            CODEC_ZSTD if !self.kind.can_be_compressed() => {
+                Err(Error::UnsupportedCodec(self.codec))
+            }
+            CODEC_ZSTD if self.raw_size > self.stored_size.saturating_mul(MAX_ZSTD_EXPANSION) => {
+                Err(Error::damaged("payload is larger than zstd can produce"))
+            }
+            CODEC_RAW | CODEC_ZSTD => Ok(()),
+            codec => Err(Error::UnsupportedCodec(codec)),
+        }
+    }
 }
 
 pub(crate) struct Frame<'file> {
@@ -113,6 +142,12 @@ pub(crate) struct Frame<'file> {
 
 impl<'file> Frame<'file> {
     pub(crate) fn find(file_bytes: &'file [u8], offset: u64) -> Result<Self> {
+        let frame = Self::find_intact(file_bytes, offset)?;
+        frame.header.check_supported()?;
+        Ok(frame)
+    }
+
+    pub(crate) fn find_intact(file_bytes: &'file [u8], offset: u64) -> Result<Self> {
         let header_bytes = get_range(file_bytes, offset, FRAME_HEADER_SIZE as u64)?;
         let header = FrameHeader::from_bytes(header_bytes)?;
         let payload_offset = offset + FRAME_HEADER_SIZE as u64;
@@ -158,7 +193,7 @@ impl<'file> Frame<'file> {
     }
 
     fn decompress_payload(&self) -> Result<Vec<u8>> {
-        let mut payload = vec![0u8; to_usize(self.header.raw_size)?];
+        let mut payload = allocate_zeroed_bytes(to_usize(self.header.raw_size)?)?;
         let written = DECODER
             .with_borrow_mut(|decoder| decoder.decompress_into(self.stored_payload, &mut payload))
             .map_err(Error::decompress)?;
@@ -167,6 +202,19 @@ impl<'file> Frame<'file> {
         }
         Ok(payload)
     }
+}
+
+fn allocate_zeroed_bytes(size: usize) -> Result<Vec<u8>> {
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let layout =
+        Layout::array::<u8>(size).map_err(|_| Error::damaged("size does not fit in memory"))?;
+    let bytes = unsafe { alloc_zeroed(layout) };
+    if bytes.is_null() {
+        return Err(Error::Io(ErrorKind::OutOfMemory.into()));
+    }
+    Ok(unsafe { Vec::from_raw_parts(bytes, size, size) })
 }
 
 pub(crate) fn add_compressed_frame(

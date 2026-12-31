@@ -52,6 +52,15 @@ impl Batch {
         (self.tokens, self.bounds)
     }
 
+    pub(crate) fn with_capacity(token_count: usize, bound_count: usize) -> Self {
+        let mut bounds = Vec::with_capacity(bound_count.max(1));
+        bounds.push(0);
+        Self {
+            tokens: Vec::with_capacity(token_count),
+            bounds,
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.tokens.clear();
         self.bounds.truncate(1);

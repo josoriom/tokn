@@ -7,6 +7,7 @@ mod block_compressor;
 mod bytes;
 mod directory;
 mod error;
+mod file_lock;
 mod frame;
 mod header;
 mod metadata_block;

@@ -44,35 +44,55 @@ fn get_text_length(text: &str) -> Result<u32> {
         .ok_or(Error::RowTooLong)
 }
 
-pub(crate) fn read_metadata(
-    payload: &[u8],
-    row_count: u32,
-    row_in_block: usize,
-) -> Result<Option<String>> {
-    let lengths_size = row_count as usize * 4;
-    if payload.len() < lengths_size {
-        return Err(Error::damaged("metadata block is too small"));
-    }
-    let (lengths_part, text) = payload.split_at(lengths_size);
-    let mut lengths = Vec::with_capacity(row_count as usize);
-    unshuffle_u32(lengths_part, &mut lengths);
-    if lengths[row_in_block] == NO_METADATA {
-        return Ok(None);
-    }
-    let start = find_text_start(&lengths[..row_in_block]);
-    let end = start + lengths[row_in_block] as usize;
-    let bytes = text
-        .get(start..end)
-        .ok_or_else(|| Error::damaged("metadata is outside its block"))?;
-    let metadata =
-        std::str::from_utf8(bytes).map_err(|_| Error::damaged("metadata is not valid text"))?;
-    Ok(Some(metadata.to_owned()))
+pub(crate) struct MetadataBlock {
+    lengths: Vec<u32>,
+    starts: Vec<usize>,
+    text: Vec<u8>,
 }
 
-fn find_text_start(earlier_lengths: &[u32]) -> usize {
-    earlier_lengths
-        .iter()
-        .filter(|length| **length != NO_METADATA)
-        .map(|length| *length as usize)
-        .sum()
+impl MetadataBlock {
+    pub(crate) fn new(payload: &[u8], row_count: u32) -> Result<Self> {
+        let lengths_size = row_count as usize * 4;
+        if payload.len() < lengths_size {
+            return Err(Error::damaged("metadata block is too small"));
+        }
+        let (lengths_part, text) = payload.split_at(lengths_size);
+        let mut lengths = Vec::with_capacity(row_count as usize);
+        unshuffle_u32(lengths_part, &mut lengths);
+        let starts = find_text_starts(&lengths);
+        let text_size = starts.last().copied().unwrap_or(0);
+        if text_size != text.len() {
+            return Err(Error::damaged("metadata text does not match its lengths"));
+        }
+        Ok(Self {
+            lengths,
+            starts,
+            text: text.to_vec(),
+        })
+    }
+
+    pub(crate) fn get_metadata(&self, row_in_block: usize) -> Result<Option<String>> {
+        let length = self.lengths[row_in_block];
+        if length == NO_METADATA {
+            return Ok(None);
+        }
+        let start = self.starts[row_in_block];
+        let bytes = &self.text[start..start + length as usize];
+        let metadata =
+            std::str::from_utf8(bytes).map_err(|_| Error::damaged("metadata is not valid text"))?;
+        Ok(Some(metadata.to_owned()))
+    }
+}
+
+fn find_text_starts(lengths: &[u32]) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(lengths.len() + 1);
+    let mut position = 0usize;
+    starts.push(position);
+    for &length in lengths {
+        if length != NO_METADATA {
+            position += length as usize;
+        }
+        starts.push(position);
+    }
+    starts
 }

@@ -112,7 +112,10 @@ impl<'file> StoredDirectory<'file> {
         let row_table_size = to_usize(header.row_count)?
             .checked_mul(ROW_ENTRY_SIZE)
             .ok_or_else(|| Error::damaged("too many rows"))?;
-        if frame.stored_payload.len() != block_table_size + row_table_size {
+        let directory_size = block_table_size
+            .checked_add(row_table_size)
+            .ok_or_else(|| Error::damaged("directory is too large"))?;
+        if frame.stored_payload.len() != directory_size {
             return Err(Error::damaged("directory size does not match the header"));
         }
         let (block_table, row_table) = frame.stored_payload.split_at(block_table_size);
@@ -183,6 +186,10 @@ impl Directory {
         self.blocks
             .binary_search_by_key(&first_row, |block| block.first_row)
             .ok()
+    }
+
+    pub(crate) fn get_block_row_count(&self, block_index: usize) -> u32 {
+        self.blocks[block_index].row_count
     }
 
     pub(crate) fn set_metadata_offset(&mut self, block_index: usize, metadata_offset: u64) {

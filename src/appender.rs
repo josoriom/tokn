@@ -6,6 +6,7 @@ use memmap2::Mmap;
 
 use crate::directory::{Directory, StoredDirectory};
 use crate::error::{Error, Result};
+use crate::file_lock::lock_exclusive;
 use crate::frame::Frame;
 use crate::header::Header;
 use crate::options::AppendToknOptions;
@@ -35,6 +36,7 @@ impl fmt::Debug for Appender {
 pub fn append_tokn(path: impl AsRef<Path>, options: AppendToknOptions) -> Result<Appender> {
     options.check()?;
     let file = OpenOptions::new().read(true).write(true).open(path)?;
+    lock_exclusive(&file)?;
     let stored = read_stored_file(&file)?;
     let write_options = stored.header.get_options();
     write_options.check_compression_level()?;

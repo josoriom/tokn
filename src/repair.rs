@@ -3,10 +3,12 @@ use std::path::Path;
 
 use memmap2::Mmap;
 
-use crate::directory::{BlockEntry, Directory};
+use crate::directory::{BlockEntry, Directory, StoredDirectory};
 use crate::error::{Error, Result};
+use crate::file_lock::lock_exclusive;
 use crate::frame::{Frame, FrameKind};
 use crate::header::{HEADER_SIZE, Header, check_magic};
+use crate::metadata_block::MetadataBlock;
 use crate::options::{RepairToknOptions, WriteToknOptions};
 use crate::row_block::RowPayload;
 use crate::row_writer::RowWriter;
@@ -14,7 +16,10 @@ use crate::row_writer::RowWriter;
 pub fn repair_tokn(path: impl AsRef<Path>, options: RepairToknOptions) -> Result<()> {
     options.check()?;
     let file = OpenOptions::new().read(true).write(true).open(path)?;
-    let (write_options, found) = search_file(&file)?;
+    lock_exclusive(&file)?;
+    let Some((write_options, found)) = search_file(&file)? else {
+        return Ok(());
+    };
     let tokenizer_offset = found
         .tokenizer_offset
         .ok_or_else(|| Error::damaged("no tokenizer found"))?;
@@ -34,37 +39,56 @@ struct FoundFrames {
     data_end: u64,
 }
 
-fn search_file(file: &File) -> Result<(WriteToknOptions, FoundFrames)> {
+fn search_file(file: &File) -> Result<Option<(WriteToknOptions, FoundFrames)>> {
     let file_bytes = unsafe { Mmap::map(file)? };
     check_magic(&file_bytes)?;
+    if is_complete(&file_bytes)? {
+        return Ok(None);
+    }
     let write_options = match Header::from_bytes(&file_bytes) {
         Ok(header) => header.get_options(),
         Err(Error::Incomplete) => WriteToknOptions::default(),
         Err(error) => return Err(error),
     };
-    Ok((write_options, find_frames(&file_bytes)))
+    Ok(Some((write_options, find_frames(&file_bytes)?)))
 }
 
-fn find_frames(file_bytes: &[u8]) -> FoundFrames {
+fn is_complete(file_bytes: &[u8]) -> Result<bool> {
+    let Ok(header) = Header::from_finished_file(file_bytes) else {
+        return Ok(false);
+    };
+    if StoredDirectory::find(file_bytes, &header).is_err() {
+        return Ok(false);
+    }
+    Frame::find_tokenizer(file_bytes, header.tokenizer_offset)?;
+    Ok(true)
+}
+
+fn find_frames(file_bytes: &[u8]) -> Result<FoundFrames> {
     let mut found = FoundFrames {
         tokenizer_offset: None,
         directory: Directory::default(),
         data_end: HEADER_SIZE as u64,
     };
     let mut offset = HEADER_SIZE as u64;
-    while let Ok(frame) = Frame::find(file_bytes, offset) {
-        if keep_frame(&mut found, &frame, offset).is_err() {
+    while let Ok(frame) = Frame::find_intact(file_bytes, offset) {
+        let is_kept = match keep_frame(&mut found, &frame, offset) {
+            Err(Error::Io(error)) => return Err(Error::Io(error)),
+            result => result.is_ok(),
+        };
+        if !is_kept && frame.header.kind == FrameKind::Tokenizer {
             break;
         }
         offset += frame.size();
-        if frame.header.kind != FrameKind::Directory {
+        if is_kept && frame.header.kind != FrameKind::Directory {
             found.data_end = offset;
         }
     }
-    found
+    Ok(found)
 }
 
 fn keep_frame(found: &mut FoundFrames, frame: &Frame<'_>, offset: u64) -> Result<()> {
+    frame.header.check_supported()?;
     match frame.header.kind {
         FrameKind::Tokenizer => {
             frame.check_payload()?;
@@ -95,10 +119,13 @@ fn keep_rows_frame(directory: &mut Directory, frame: &Frame<'_>, offset: u64) ->
 }
 
 fn keep_metadata_frame(directory: &mut Directory, frame: &Frame<'_>, offset: u64) -> Result<()> {
-    frame.check_payload()?;
     let block_index = directory
         .find_block_of_first_row(frame.header.first_row)
         .ok_or_else(|| Error::damaged("metadata has no row block"))?;
+    if frame.header.row_count != directory.get_block_row_count(block_index) {
+        return Err(Error::damaged("metadata does not match its row block"));
+    }
+    MetadataBlock::new(&frame.read_payload()?, frame.header.row_count)?;
     directory.set_metadata_offset(block_index, offset);
     Ok(())
 }

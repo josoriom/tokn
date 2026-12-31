@@ -1,4 +1,5 @@
 import atexit
+import fcntl
 import functools
 import pathlib
 import shutil
@@ -194,6 +195,16 @@ def test_missing_file_raises():
     missing_path = get_test_file().with_name("missing.tokn")
     expect_error(FileNotFoundError, lambda: tokn.parse_tokn(missing_path))
     expect_error(FileNotFoundError, lambda: tokn.read_training(missing_path))
+
+
+def test_a_file_in_use_raises_an_os_error():
+    path = get_test_file().with_name("in_use.tokn")
+    shutil.copy(get_test_file(), path)
+    with open(path, "rb+") as locked_file:
+        fcntl.flock(locked_file, fcntl.LOCK_EX)
+        expect_error(OSError, lambda: tokn.parse_tokn(path))
+        expect_error(OSError, lambda: tokn.read_training(path))
+    assert tokn.parse_tokn(path).row_count == ROW_COUNT
 
 
 def test_wrong_file_and_wrong_row_raise():

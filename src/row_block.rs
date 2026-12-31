@@ -6,6 +6,10 @@ pub(crate) const LENGTHS_SIZE_PER_ROW: usize = 8;
 
 const TOKEN_SIZE: usize = TOKEN_WIDTH as usize;
 
+pub(crate) fn get_payload_size(row_count: usize, token_count: usize) -> usize {
+    row_count * LENGTHS_SIZE_PER_ROW + token_count * TOKEN_SIZE
+}
+
 #[derive(Default)]
 pub(crate) struct PendingRows {
     lengths: Vec<u32>,

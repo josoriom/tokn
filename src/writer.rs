@@ -1,10 +1,11 @@
 use std::fmt;
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
 use crate::directory::Directory;
 use crate::error::Result;
+use crate::file_lock::lock_exclusive;
 use crate::header::{HEADER_SIZE, Header};
 use crate::options::WriteToknOptions;
 use crate::row_writer::RowWriter;
@@ -27,7 +28,13 @@ pub fn write_tokn(
 ) -> Result<Writer> {
     options.check()?;
     let token_count = Tokenizer::from_bytes(tokenizer)?.token_count();
-    let mut file = File::create(path)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    lock_exclusive(&file)?;
+    file.set_len(0)?;
     file.write_all(&Header::new(&options).to_bytes())?;
     let mut row_writer =
         RowWriter::new(file, HEADER_SIZE as u64, options, 0, Directory::default())?;

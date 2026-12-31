@@ -363,3 +363,22 @@ fn a_trained_tokenizer_makes_fewer_tokens_than_bytes() {
         SAMPLE_CODE.len()
     );
 }
+
+#[test]
+fn training_skips_a_merge_that_would_make_a_token_too_long() {
+    let long_run = " ".repeat(131_072);
+    let texts = [long_run.as_str(), long_run.as_str()];
+    let mut tokenizer = Tokenizer::new();
+    let result = tokenizer.train(
+        &texts,
+        TrainTokenizerOptions {
+            token_count: 300,
+            ..Default::default()
+        },
+    );
+    assert!(result.is_ok());
+    for id in 0..tokenizer.token_count() {
+        assert!(tokenizer.get_token(id as u16).unwrap().len() <= 65_535);
+    }
+    check_round_trip(&tokenizer, &long_run);
+}

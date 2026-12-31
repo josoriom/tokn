@@ -22,3 +22,6 @@ numpy = { version = "0.30", optional = true }
 [[example]]
 name = "write_test_file"
 path = "tests/python/write_test_file.rs"
+
+[dev-dependencies]
+crc32fast = "1"

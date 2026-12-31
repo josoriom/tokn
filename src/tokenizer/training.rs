@@ -4,7 +4,7 @@ use super::chunks::Chunks;
 use super::pair::Pair;
 use super::pair_table::PairTable;
 use super::special_tokens::TextPart;
-use super::{DEFAULT_TOKEN_COUNT, MAX_TOKEN_COUNT, Tokenizer, TokenizerError};
+use super::{DEFAULT_TOKEN_COUNT, MAX_TOKEN_COUNT, MAX_TOKEN_LENGTH, Tokenizer, TokenizerError};
 
 const MIN_PAIR_COUNT: u64 = 2;
 
@@ -60,6 +60,9 @@ impl Tokenizer {
 
     fn find_or_add_merged_token(&mut self, pair: Pair) -> Result<Option<u16>, TokenizerError> {
         let merged_bytes = self.get_merged_bytes(pair);
+        if merged_bytes.len() > MAX_TOKEN_LENGTH {
+            return Ok(None);
+        }
         match self.find_token_id(&merged_bytes) {
             Some(id) if self.is_special(id) => Ok(None),
             Some(id) => Ok(Some(id)),

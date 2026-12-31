@@ -582,3 +582,51 @@ fn text_comes_back_exact_through_the_tokenizer_and_the_file() {
         assert_eq!(stored_tokenizer.decode(&row.output).unwrap(), *output);
     }
 }
+
+#[test]
+fn reading_the_metadata_of_every_row_of_a_big_block_is_fast() {
+    let file = TestFile::new("metadata_speed");
+    let row_count = 50_000u64;
+    let tokenizer = Tokenizer::new().to_bytes();
+    let options = WriteToknOptions {
+        compression_level: 1,
+        ..WriteToknOptions::default()
+    };
+    let mut writer = write_tokn(file.path(), &tokenizer, options).unwrap();
+    for row_index in 0..row_count {
+        let metadata = format!("commit {row_index}");
+        writer.add_row(&[1, 2, 3], &[4], Some(&metadata)).unwrap();
+    }
+    writer.finish().unwrap();
+    let reader = parse_tokn(file.path(), ParseToknOptions::default()).unwrap();
+    assert_eq!(reader.block_count(), 1);
+    let start = std::time::Instant::now();
+    for row_index in 0..row_count {
+        let metadata = reader.read_metadata(row_index).unwrap();
+        assert_eq!(metadata, Some(format!("commit {row_index}")));
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn a_rows_frame_that_claims_a_huge_size_is_refused_before_memory_is_taken() {
+    let file = TestFile::new("huge_raw_size");
+    let rows = make_rows(89, 50, 40);
+    write_file(
+        file.path(),
+        full_tokenizer(),
+        &rows,
+        WriteToknOptions::default(),
+    );
+    let mut file_bytes = file.read_bytes();
+    let frame_start = HEADER_SIZE + FRAME_HEADER_SIZE + full_tokenizer().len();
+    let raw_size_field = frame_start + 16;
+    let checksum_field = frame_start + 44;
+    file_bytes[raw_size_field..raw_size_field + 8].copy_from_slice(&(1u64 << 62).to_le_bytes());
+    let checksum = crc32fast::hash(&file_bytes[frame_start..checksum_field]);
+    file_bytes[checksum_field..checksum_field + 4].copy_from_slice(&checksum.to_le_bytes());
+    file.write_bytes(&file_bytes);
+    let reader = parse_tokn(file.path(), ParseToknOptions::default()).unwrap();
+    assert!(matches!(reader.read_row(0), Err(Error::Damaged(_))));
+    assert!(matches!(reader.read_block(0), Err(Error::Damaged(_))));
+}

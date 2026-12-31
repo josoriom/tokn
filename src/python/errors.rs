@@ -13,7 +13,7 @@ impl From<Error> for PyErr {
             Error::Io(io_error) if io_error.kind() == ErrorKind::NotFound => {
                 PyFileNotFoundError::new_err(message)
             }
-            Error::Io(_) => PyOSError::new_err(message),
+            Error::Io(_) | Error::FileInUse => PyOSError::new_err(message),
             Error::RowOutOfRange(_) | Error::BlockOutOfRange(_) => PyIndexError::new_err(message),
             _ => PyValueError::new_err(message),
         }

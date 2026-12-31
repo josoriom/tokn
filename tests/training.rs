@@ -421,3 +421,78 @@ fn single_rows_of_one_block_are_read_through_the_block_cache() {
         }
     }
 }
+
+fn damage_a_middle_block(path: &Path) -> usize {
+    const FRAME_HEADER_SIZE: usize = 48;
+    let mut bytes = std::fs::read(path).unwrap();
+    let rows_frame_starts: Vec<usize> = bytes
+        .windows(5)
+        .enumerate()
+        .filter(|(_, window)| *window == b"tknf\x02")
+        .map(|(start, _)| start)
+        .collect();
+    let middle_frame_start = rows_frame_starts[rows_frame_starts.len() / 2];
+    bytes[middle_frame_start + FRAME_HEADER_SIZE] ^= 0xFF;
+    std::fs::write(path, bytes).unwrap();
+    let reader = parse_tokn(path, ParseToknOptions::default()).unwrap();
+    let damaged_block = (0..reader.block_count())
+        .find(|&block_index| reader.read_block(block_index).is_err())
+        .unwrap();
+    assert!(damaged_block > 0);
+    damaged_block
+}
+
+#[test]
+fn a_damaged_block_in_a_batch_gives_the_gathered_rows_then_the_error() {
+    let rows = make_rows(3000, 60);
+    let test_file = TestFile::with_rows("damaged_batch", &rows, SMALL_BLOCK_SIZE);
+    let damaged_block = damage_a_middle_block(test_file.path());
+    let reader = parse_tokn(test_file.path(), ParseToknOptions::default()).unwrap();
+    let last_good_block = reader.read_block(damaged_block - 1).unwrap();
+    let first_damaged_row = last_good_block.first_row() as usize + last_good_block.row_count();
+    let mut training_reader =
+        read_training(test_file.path(), get_options(SMALL_BUDGET, None)).unwrap();
+    let batch = training_reader.next_batch(rows.len()).unwrap().unwrap();
+    assert_eq!(get_rows_of_batches(&[batch]), rows[..first_damaged_row]);
+    assert!(training_reader.next_batch(rows.len()).is_err());
+    assert!(training_reader.next_batch(rows.len()).unwrap().is_some());
+}
+
+#[test]
+fn a_new_batch_starts_with_the_capacity_of_the_last_one() {
+    let rows: Vec<TestRow> = (0..2000u16)
+        .map(|row_index| TestRow {
+            input: vec![row_index; 3],
+            output: vec![row_index; 2],
+        })
+        .collect();
+    let test_file = TestFile::with_rows("batch_capacity", &rows, SMALL_BLOCK_SIZE);
+    let mut training_reader =
+        read_training(test_file.path(), get_options(SMALL_BUDGET, None)).unwrap();
+    let batches = read_epoch_in_batches(&mut training_reader, 100);
+    for batch in batches.into_iter().skip(1) {
+        let (tokens, bounds) = batch.into_tokens_and_bounds();
+        assert_eq!(tokens.capacity(), 500);
+        assert_eq!(bounds.capacity(), 201);
+    }
+}
+
+#[test]
+fn many_cut_epochs_never_lose_a_wakeup() {
+    let rows = make_rows(3000, 60);
+    let test_file = TestFile::with_rows("cut_epochs", &rows, SMALL_BLOCK_SIZE);
+    let path = test_file.path().to_owned();
+    run_with_time_limit(move || {
+        let mut training_reader = read_training(&path, get_options(SMALL_BUDGET, Some(3))).unwrap();
+        for epoch in 0..300 {
+            for _ in 0..(epoch % 7) * 50 {
+                training_reader.next_row().unwrap();
+            }
+            training_reader.start_next_epoch().unwrap();
+        }
+        assert_eq!(
+            sort_rows_by_file_order(read_epoch(&mut training_reader)),
+            rows
+        );
+    });
+}

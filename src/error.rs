@@ -24,6 +24,7 @@ pub enum Error {
     InvalidOption(String),
     Compress(String),
     Decompress(String),
+    FileInUse,
 }
 
 impl Error {
@@ -79,6 +80,9 @@ impl fmt::Display for Error {
             Error::InvalidOption(reason) => write!(formatter, "an option is not valid: {reason}"),
             Error::Compress(reason) => write!(formatter, "compression failed: {reason}"),
             Error::Decompress(reason) => write!(formatter, "decompression failed: {reason}"),
+            Error::FileInUse => {
+                formatter.write_str("the file is in use by another reader or writer")
+            }
         }
     }
 }
